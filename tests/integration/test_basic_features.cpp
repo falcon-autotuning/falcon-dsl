@@ -163,3 +163,15 @@ TEST_F(BasicFeaturesTest, TrailingCommaInput) {
   ASSERT_TRUE(success);
   EXPECT_EQ(std::get<int64_t>(outputs[0]), 15);
 }
+
+TEST_F(BasicFeaturesTest, StringEscape) {
+  ParameterMap params;
+  SingleCompileEnvironment cenv{
+      std::filesystem::path("test-autotuners/basic_features/strings.fal"),
+      "StringEscape", params, true};
+
+  auto [success, outputs] = compile_and_run(cenv);
+
+  ASSERT_TRUE(success);
+  EXPECT_EQ(std::get<std::string>(outputs[0]), "{\"a\":1}");
+}

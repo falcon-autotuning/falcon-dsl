@@ -1,0 +1,13 @@
+autotuner StringEscape() -> (string out) {
+  string s = "{\"a\":1}";
+  
+  start -> step;
+  state step {
+    out = s;
+    -> finish;
+  }
+  
+  state finish {
+    terminal;
+  }
+}

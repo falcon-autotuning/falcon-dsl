@@ -1,6 +1,57 @@
 %{
 #include "parser.tab.hpp"
 
+static std::string unescape_string(
+    const std::string& s)
+{
+    std::string result;
+
+    for (size_t i = 0; i < s.size(); ++i) {
+
+        if (
+            s[i] == '\\' &&
+            i + 1 < s.size()
+        ) {
+
+            ++i;
+
+            switch (s[i]) {
+
+            case '"':
+                result.push_back('"');
+                break;
+
+            case '\\':
+                result.push_back('\\');
+                break;
+
+            case 'n':
+                result.push_back('\n');
+                break;
+
+            case 't':
+                result.push_back('\t');
+                break;
+
+            case 'r':
+                result.push_back('\r');
+                break;
+
+            default:
+                result.push_back(s[i]);
+                break;
+            }
+
+        } else {
+
+            result.push_back(s[i]);
+
+        }
+    }
+
+    return result;
+}
+
 #undef YY_DECL
 #define YY_DECL falcon::atc::Parser::symbol_type yylex(falcon::atc::Parser::location_type *loc)
 
@@ -78,7 +129,17 @@ using namespace falcon::atc;
 ([0-9]+(\.[0-9]*)?|\.[0-9]+)[eE][+-]?[0-9]+  { return Parser::make_DOUBLE(yytext, *loc); }
 [0-9]+\.[0-9]*|\.[0-9]+                     { return Parser::make_DOUBLE(yytext, *loc); }
 [0-9]+                                      { return Parser::make_INTEGER(yytext, *loc); }
-\"[^\"]*\"      { return Parser::make_STRING(std::string(yytext+1, yyleng-2), *loc); }
+\"([^"\\]|\\.)*\" {
+    return Parser::make_STRING(
+        unescape_string(
+            std::string(
+                yytext + 1,
+                yyleng - 2
+            )
+        ),
+        *loc
+    );
+}
 [a-zA-Z_][a-zA-Z0-9_]* { return Parser::make_IDENTIFIER(yytext, *loc); }
 
 [ \t\r]+        { /* skip whitespace */ }
