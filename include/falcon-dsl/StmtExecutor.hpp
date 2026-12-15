@@ -1,6 +1,7 @@
 #pragma once
 
 #include "falcon-atc/AST.hpp"
+#include "falcon-dsl/ExecutionScope.hpp"
 #include "falcon-dsl/ExprEvaluator.hpp"
 #include "falcon-dsl/FunctionRegistry.hpp"
 #include "falcon-dsl/TypeRegistry.hpp"
@@ -14,21 +15,37 @@ struct ControlFlow {
   enum class Type {
     None,       // Continue execution
     Transition, // Move to another state
-    Terminal    // End autotuner execution
+    Terminal,   // End autotuner execution
   };
 
   Type type = Type::None;
-  std::string target_state;                     // For Transition
-  std::vector<typing::RuntimeValue> parameters; // For Transition
+  std::string target_state;
+  std::vector<typing::RuntimeValue> parameters;
 
-  static ControlFlow none() { return ControlFlow{Type::None, "", {}}; }
+  static ControlFlow none() {
+    return ControlFlow{
+        .type = Type::None,
+        .target_state = "",
+        .parameters = {},
+    };
+  }
 
   static ControlFlow transition(std::string state,
                                 std::vector<typing::RuntimeValue> params = {}) {
-    return ControlFlow{Type::Transition, std::move(state), std::move(params)};
+    return ControlFlow{
+        .type = Type::Transition,
+        .target_state = std::move(state),
+        .parameters = std::move(params),
+    };
   }
 
-  static ControlFlow terminal() { return ControlFlow{Type::Terminal, "", {}}; }
+  static ControlFlow terminal() {
+    return ControlFlow{
+        .type = Type::Terminal,
+        .target_state = "",
+        .parameters = {},
+    };
+  }
 };
 
 class StmtExecutor {
@@ -39,7 +56,8 @@ public:
    */
   StmtExecutor(typing::ParameterMap &variables,
                std::shared_ptr<FunctionRegistry> functions,
-               std::shared_ptr<TypeRegistry> types);
+               std::shared_ptr<TypeRegistry> types,
+               std::shared_ptr<ExecutionContext> execution_context);
 
   ControlFlow execute(const atc::Stmt &stmt);
   ControlFlow
@@ -59,6 +77,7 @@ private:
   ControlFlow execute_with_context(const atc::Stmt &stmt, Func func);
 
   typing::ParameterMap &variables_;
+  std::shared_ptr<ExecutionContext> execution_context_;
   std::shared_ptr<FunctionRegistry> functions_;
   std::shared_ptr<TypeRegistry> types_;
   ExprEvaluator evaluator_;

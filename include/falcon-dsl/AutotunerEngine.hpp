@@ -1,6 +1,7 @@
 #pragma once
 
 #include "falcon-atc/AST.hpp"
+#include "falcon-dsl/ExecutionScope.hpp"
 #include "falcon-dsl/FunctionRegistry.hpp"
 #include "falcon-dsl/Interpreter.hpp"
 #include "falcon-dsl/TypeRegistry.hpp"
@@ -14,8 +15,11 @@
 #include <vector>
 
 struct FalconRuntimeContext {
-  falcon::dsl::TypeRegistry *types;
-  falcon::dsl::FunctionRegistry *routines;
+  falcon::dsl::TypeRegistry *types = nullptr;
+  falcon::dsl::FunctionRegistry *routines = nullptr;
+
+  void *execution_context = nullptr;
+  void *working_directory = nullptr;
 };
 
 using RuntimeInitFunc = void (*)(const FalconRuntimeAPI *);
@@ -63,6 +67,8 @@ private:
 
   std::shared_ptr<FunctionRegistry> function_registry_;
   std::shared_ptr<TypeRegistry> type_registry_;
+  std::filesystem::path working_directory_;
+  std::shared_ptr<ExecutionContext> execution_context_;
   std::shared_ptr<Interpreter> interpreter_;
   FalconRuntimeContext runtime_context_;
   FalconRuntimeAPI runtime_api_;
@@ -84,7 +90,6 @@ private:
   // Struct type names imported from other modules; passed to the Compiler
   // as hints so the parser accepts them in type_spec positions.
   std::set<std::string> import_struct_hints_;
-  std::vector<void *> ff_handles_; // dlopen handles — kept open for lifetime
   // Holds dlopen handles for FFI shared libraries so they stay loaded
   // for the lifetime of the engine.
   std::vector<void *> ffi_handles_;
@@ -108,6 +113,15 @@ private:
   static void RuntimeDeepCopy(FalconRuntimeContext *context,
                               const FalconParamEntry *input,
                               FalconResultSlot *output);
+  static int32_t RuntimeGetWorkingDirectory(FalconRuntimeContext *context,
+                                            FalconResultSlot *output);
+
+  static int32_t RuntimeGetScriptDirectory(FalconRuntimeContext *context,
+                                           FalconResultSlot *output);
+
+  static int32_t RuntimeSetWorkingDirectory(FalconRuntimeContext *context,
+                                            const FalconParamEntry *path,
+                                            FalconResultSlot *error);
 };
 
 } // namespace falcon::dsl

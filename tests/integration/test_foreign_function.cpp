@@ -587,3 +587,216 @@ TEST_F(ForeignFunctionTest, DoublyPairGenericDeepCopy) {
 
   EXPECT_TRUE(std::get<bool>(outputs[0]));
 }
+
+TEST_F(ForeignFunctionTest, RuntimeWorkingDirectory) {
+  ParameterMap params;
+
+  SingleCompileEnvironment cenv{
+      std::filesystem::path("test-autotuners/foreign_function/"
+                            "runtime-working-directory.fal"),
+      "RuntimeWorkingDirectoryTest", params, true};
+
+  const auto expected = std::filesystem::current_path().string();
+
+  auto [success, outputs] = compile_and_run(cenv);
+
+  ASSERT_TRUE(success);
+  ASSERT_EQ(outputs.size(), 1u);
+
+  EXPECT_EQ(std::get<std::string>(outputs[0]), expected);
+}
+
+TEST_F(ForeignFunctionTest, RuntimeSetWorkingDirectory) {
+  const auto original_process_directory = std::filesystem::current_path();
+
+  const auto target_directory = std::filesystem::temp_directory_path();
+
+  ParameterMap params;
+  params["path"] = target_directory.string();
+
+  SingleCompileEnvironment cenv{
+      std::filesystem::path("test-autotuners/foreign_function/"
+                            "runtime-set-working-directory.fal"),
+      "RuntimeSetWorkingDirectoryTest", params, true};
+
+  auto [success, outputs] = compile_and_run(cenv);
+
+  ASSERT_TRUE(success);
+  ASSERT_EQ(outputs.size(), 2u);
+
+  EXPECT_EQ(std::filesystem::path(std::get<std::string>(outputs[0])),
+            original_process_directory);
+
+  EXPECT_EQ(std::filesystem::path(std::get<std::string>(outputs[1])),
+            std::filesystem::canonical(target_directory));
+
+  // The Falcon runtime must not change the process-global directory.
+  EXPECT_EQ(std::filesystem::current_path(), original_process_directory);
+}
+
+TEST_F(ForeignFunctionTest, RuntimeSetRelativeWorkingDirectory) {
+  const auto original_process_directory = std::filesystem::current_path();
+
+  ParameterMap params;
+  params["path"] = std::string("..");
+
+  SingleCompileEnvironment cenv{
+      std::filesystem::path("test-autotuners/foreign_function/"
+                            "runtime-set-working-directory.fal"),
+      "RuntimeSetWorkingDirectoryTest", params, true};
+
+  auto [success, outputs] = compile_and_run(cenv);
+
+  ASSERT_TRUE(success);
+  ASSERT_EQ(outputs.size(), 2u);
+
+  const auto expected =
+      std::filesystem::canonical(original_process_directory / "..");
+
+  EXPECT_EQ(std::filesystem::path(std::get<std::string>(outputs[1])), expected);
+
+  EXPECT_EQ(std::filesystem::current_path(), original_process_directory);
+}
+
+TEST_F(ForeignFunctionTest, RuntimeScriptDirectory) {
+  ParameterMap params;
+
+  const auto fal_file =
+      std::filesystem::path("test-autotuners/foreign_function/"
+                            "runtime-script-directory.fal");
+
+  SingleCompileEnvironment cenv{fal_file, "RuntimeScriptDirectoryTest", params,
+                                true};
+
+  auto [success, outputs] = compile_and_run(cenv);
+
+  ASSERT_TRUE(success);
+  ASSERT_EQ(outputs.size(), 1u);
+
+  const auto expected = std::filesystem::canonical(fal_file).parent_path();
+
+  EXPECT_EQ(std::filesystem::path(std::get<std::string>(outputs[0])), expected);
+}
+
+TEST_F(ForeignFunctionTest, RuntimeSetWorkingDirectoryError) {
+  ParameterMap params;
+
+  params["path"] = std::string("/this-directory-should-not-exist/"
+                               "falcon-runtime-test");
+
+  SingleCompileEnvironment cenv{
+      std::filesystem::path("test-autotuners/foreign_function/"
+                            "runtime-filesystem-error.fal"),
+      "RuntimeFilesystemErrorTest", params, true};
+
+  auto [success, outputs] = compile_and_run(cenv);
+
+  ASSERT_TRUE(success);
+  ASSERT_EQ(outputs.size(), 3u);
+
+  EXPECT_TRUE(std::get<bool>(outputs[0]));
+
+  EXPECT_EQ(std::get<std::string>(outputs[1]),
+            std::get<std::string>(outputs[2]));
+}
+
+TEST_F(ForeignFunctionTest,
+       RuntimeScriptDirectoryIndependentOfWorkingDirectory) {
+
+  ParameterMap params;
+
+  const auto target_directory = std::filesystem::temp_directory_path();
+
+  params["path"] = target_directory.string();
+
+  const auto fal_file =
+      std::filesystem::path("test-autotuners/foreign_function/"
+                            "runtime-script-directory-independent.fal");
+
+  SingleCompileEnvironment cenv{
+      fal_file, "RuntimeScriptDirectoryIndependentTest", params, true};
+
+  auto [success, outputs] = compile_and_run(cenv);
+
+  ASSERT_TRUE(success);
+  ASSERT_EQ(outputs.size(), 3U);
+
+  const auto expected_script_directory =
+      std::filesystem::canonical(fal_file).parent_path();
+
+  EXPECT_EQ(std::filesystem::path(std::get<std::string>(outputs[0])),
+            expected_script_directory);
+
+  EXPECT_EQ(std::filesystem::path(std::get<std::string>(outputs[1])),
+            expected_script_directory);
+
+  EXPECT_EQ(std::filesystem::path(std::get<std::string>(outputs[2])),
+            std::filesystem::canonical(target_directory));
+}
+
+TEST_F(ForeignFunctionTest, RuntimeImportedRoutineDirectExecution) {
+  namespace fs = std::filesystem;
+
+  AutotunerEngine engine;
+
+  const fs::path main_file = "test-autotuners/foreign_function/"
+                             "runtime-script-directory-nested.fal";
+
+  ASSERT_TRUE(engine.load_fal_file(main_file.string()));
+
+  ParameterMap params;
+
+  auto outputs = engine.run_routine("ImportedDirectory", params);
+
+  ASSERT_EQ(outputs.size(), 3U);
+
+  const fs::path expected_imported =
+      fs::canonical(main_file).parent_path() / "filesystem";
+
+  const fs::path expected_nested = expected_imported / "nested";
+
+  EXPECT_EQ(fs::path(std::get<std::string>(outputs[0])), expected_imported);
+
+  EXPECT_EQ(fs::path(std::get<std::string>(outputs[1])), expected_nested);
+
+  EXPECT_EQ(fs::path(std::get<std::string>(outputs[2])), expected_imported);
+}
+
+TEST_F(ForeignFunctionTest, RuntimeNestedScriptDirectory) {
+  namespace fs = std::filesystem;
+
+  ParameterMap params;
+
+  const fs::path fal_file = "test-autotuners/foreign_function/"
+                            "runtime-script-directory-nested.fal";
+
+  SingleCompileEnvironment cenv{fal_file, "RuntimeNestedScriptDirectoryTest",
+                                params, true};
+
+  auto [success, outputs] = compile_and_run(cenv);
+
+  ASSERT_TRUE(success);
+  ASSERT_EQ(outputs.size(), 5U);
+
+  // Resolve the expected directories independently of the runtime.
+  const fs::path main_directory = fs::canonical(fal_file).parent_path();
+
+  const fs::path imported_directory = main_directory / "filesystem";
+
+  const fs::path nested_directory = imported_directory / "nested";
+
+  // Main autotuner before calling the imported routine.
+  EXPECT_EQ(fs::path(std::get<std::string>(outputs[0])), main_directory);
+
+  // Inside the first imported routine.
+  EXPECT_EQ(fs::path(std::get<std::string>(outputs[1])), imported_directory);
+
+  // Inside the nested imported routine.
+  EXPECT_EQ(fs::path(std::get<std::string>(outputs[2])), nested_directory);
+
+  // After returning from the nested routine.
+  EXPECT_EQ(fs::path(std::get<std::string>(outputs[3])), imported_directory);
+
+  // After returning to the main autotuner.
+  EXPECT_EQ(fs::path(std::get<std::string>(outputs[4])), main_directory);
+}

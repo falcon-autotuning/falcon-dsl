@@ -8,9 +8,16 @@ namespace falcon::dsl {
 
 StmtExecutor::StmtExecutor(typing::ParameterMap &variables,
                            std::shared_ptr<FunctionRegistry> functions,
-                           std::shared_ptr<TypeRegistry> types)
-    : variables_(variables), functions_(std::move(functions)),
-      types_(std::move(types)), evaluator_(variables_, functions_, types_) {}
+                           std::shared_ptr<TypeRegistry> types,
+                           std::shared_ptr<ExecutionContext> execution_context)
+    : variables_(variables), execution_context_(std::move(execution_context)),
+      functions_(std::move(functions)), types_(std::move(types)),
+      evaluator_(variables_, functions_, types_, execution_context_) {
+
+  if (!execution_context_) {
+    throw std::invalid_argument("StmtExecutor requires an ExecutionContext");
+  }
+}
 
 // Template helper to wrap execution with error context
 template <typename Func>

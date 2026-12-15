@@ -5,6 +5,11 @@
 #include <optional>
 
 namespace falcon::dsl {
+
+ExprEvaluator
+ExprEvaluator::make_sub_evaluator(typing::ParameterMap &variables) {
+  return {variables, functions_, types_, execution_context_};
+}
 // ---------------------------------------------------------------------------
 // Helper: substitute generic type params in a TypeDescriptor.
 // subst maps param name (e.g. "T") → concrete TypeDescriptor.
@@ -167,13 +172,19 @@ monomorphize_struct(const atc::StructDecl &base_decl,
     for (const auto &s : r.body) {
       new_body.push_back(s->clone());
     }
-    new_routines.emplace_back(r.name, std::move(new_ins), std::move(new_outs),
-                              std::move(new_body));
+    atc::RoutineDecl new_routine(r.name, std::move(new_ins),
+                                 std::move(new_outs), std::move(new_body));
+    new_routine.module_name = r.module_name;
+    new_routine.source_file = r.source_file;
+
+    new_routines.push_back(std::move(new_routine));
   }
 
   auto mono = std::make_unique<atc::StructDecl>(
       mono_name, std::vector<atc::VarDeclStmt>(std::move(new_fields)),
       std::vector<atc::RoutineDecl>(std::move(new_routines)));
+  mono->module_name = base_decl.module_name;
+  mono->source_file = base_decl.source_file;
   // No generic_params on the monomorphized copy.
 
   const atc::StructDecl *raw = mono.get();
@@ -196,11 +207,19 @@ std::string strip_module_prefix(const std::string &name) {
 }
 } // namespace
 
-ExprEvaluator::ExprEvaluator(typing::ParameterMap &variables,
-                             std::shared_ptr<FunctionRegistry> functions,
-                             std::shared_ptr<TypeRegistry> types)
+ExprEvaluator::ExprEvaluator(
+    typing::ParameterMap &variables,
+    std::shared_ptr<FunctionRegistry> functions,
+    std::shared_ptr<TypeRegistry> types,
+    std::shared_ptr<ExecutionContext> execution_context)
     : variables_(variables), functions_(std::move(functions)),
-      types_(std::move(types)) {}
+      types_(std::move(types)),
+      execution_context_(std::move(execution_context)) {
+
+  if (!execution_context_) {
+    throw std::invalid_argument("ExprEvaluator requires an ExecutionContext");
+  }
+}
 
 typing::RuntimeValue ExprEvaluator::evaluate(const atc::Expr &expr) {
   // Dispatch based on actual expression type
@@ -314,6 +333,7 @@ typing::FunctionResult ExprEvaluator::exec_struct_routine(
     std::shared_ptr<typing::StructInstance> receiver_instance,
     const atc::StructDecl &struct_decl, const atc::RoutineDecl &routine,
     const std::vector<typing::RuntimeValue> &call_args) {
+  ExecutionScope scope(*execution_context_, routine.source_file);
 
   // ---- FFI fast-path -------------------------------------------------------
   // If the routine has no body AND an FFI method is registered, dispatch
@@ -405,7 +425,7 @@ typing::FunctionResult ExprEvaluator::exec_struct_routine(
     if (field_it != receiver_instance->fields->end()) {
       routine_env[field.name] = field_it->second;
     } else if (field.initializer.has_value()) {
-      ExprEvaluator sub_eval(routine_env, functions_, types_);
+      auto sub_eval = make_sub_evaluator(routine_env);
       routine_env[field.name] = sub_eval.evaluate(*field.initializer.value());
     } else {
       typing::RuntimeValue def;
@@ -435,7 +455,7 @@ typing::FunctionResult ExprEvaluator::exec_struct_routine(
     if (i < call_args.size()) {
       routine_env[routine.input_params.at(i)->name] = call_args.at(i);
     } else if (routine.input_params.at(i)->default_value.has_value()) {
-      ExprEvaluator sub_eval(routine_env, functions_, types_);
+      auto sub_eval = make_sub_evaluator(routine_env);
       routine_env[routine.input_params.at(i)->name] =
           sub_eval.evaluate(*routine.input_params.at(i)->default_value.value());
     } else {
@@ -453,7 +473,7 @@ typing::FunctionResult ExprEvaluator::exec_struct_routine(
       const atc::StructDecl *out_decl =
           types_->lookup_struct(out->type.struct_name);
       if (out_decl != nullptr) {
-        ExprEvaluator sub_eval(routine_env, functions_, types_);
+        auto sub_eval = make_sub_evaluator(routine_env);
         for (const auto &field : out_decl->fields) {
           typing::RuntimeValue fval;
           if (field.initializer.has_value()) {
@@ -482,13 +502,13 @@ typing::FunctionResult ExprEvaluator::exec_struct_routine(
       }
       routine_env[out->name] = fresh;
     } else if (out->default_value.has_value()) {
-      ExprEvaluator sub_eval(routine_env, functions_, types_);
+      auto sub_eval = make_sub_evaluator(routine_env);
       routine_env[out->name] = sub_eval.evaluate(*out->default_value.value());
     }
   }
 
   // ---- Execute the routine body -----------------------------------------
-  StmtExecutor sub_exec(routine_env, functions_, types_);
+  StmtExecutor sub_exec(routine_env, functions_, types_, execution_context_);
   sub_exec.execute_block(routine.body);
   // ---- Sync field variables FROM receiver_instance BACK INTO routine_env --
   // StructFieldAssignStmt mutations (e.g. "total = total + delta" inside a
@@ -600,12 +620,14 @@ ExprEvaluator::eval_method_call(const atc::MethodCallExpr &expr) {
 
       // Build a fresh receiver instance using the (possibly monomorphized)
       // name.
+      ExecutionScope construction_scope(*execution_context_,
+                                        struct_decl->source_file);
       auto receiver =
           std::make_shared<typing::StructInstance>(struct_decl->name);
       for (const auto &field : struct_decl->fields) {
         typing::RuntimeValue fval;
         if (field.initializer.has_value()) {
-          ExprEvaluator tmp(variables_, functions_, types_);
+          ExprEvaluator tmp(variables_, functions_, types_, execution_context_);
           fval = tmp.evaluate(*field.initializer.value());
         } else {
           switch (field.type.base_type) {

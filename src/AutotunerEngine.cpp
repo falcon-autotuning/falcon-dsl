@@ -63,6 +63,104 @@ void AutotunerEngine::RuntimeDeepCopy(FalconRuntimeContext *context,
   typing::ffi::pack_value(copied, output[0]);
 }
 
+int32_t
+AutotunerEngine::RuntimeGetScriptDirectory(FalconRuntimeContext *context,
+                                           FalconResultSlot *output) {
+
+  if (context == nullptr || context->execution_context == nullptr ||
+      output == nullptr) {
+    return -1;
+  }
+
+  try {
+    const auto *execution_context =
+        static_cast<const ExecutionContext *>(context->execution_context);
+
+    const std::string directory = execution_context->script_directory();
+
+    if (directory.empty()) {
+      return -1;
+    }
+
+    typing::ffi::pack_value(directory, output[0]);
+
+    return 0;
+
+  } catch (const std::exception &) {
+    return -1;
+  }
+}
+
+int32_t
+AutotunerEngine::RuntimeSetWorkingDirectory(FalconRuntimeContext *context,
+                                            const FalconParamEntry *path,
+                                            FalconResultSlot *error) {
+
+  if ((context == nullptr) || (context->working_directory == nullptr) ||
+      (path == nullptr) || (error == nullptr)) {
+    return -1;
+  }
+
+  try {
+    const auto value = typing::ffi::unpack_value(*path);
+
+    const auto &requested = std::get<std::string>(value);
+
+    auto *working_directory =
+        static_cast<std::filesystem::path *>(context->working_directory);
+
+    if (requested.empty()) {
+      throw std::runtime_error("Working directory cannot be empty");
+    }
+
+    std::filesystem::path new_directory(requested);
+
+    if (new_directory.is_relative()) {
+      new_directory = *working_directory / new_directory;
+    }
+
+    new_directory = std::filesystem::canonical(new_directory);
+
+    if (!std::filesystem::is_directory(new_directory)) {
+      throw std::runtime_error("Not a directory: " + new_directory.string());
+    }
+
+    *working_directory = std::move(new_directory);
+
+    return 0;
+
+  } catch (const std::exception &e) {
+
+    error->tag = FALCON_TYPE_ERROR;
+
+    error->value.error.message = ::strdup(e.what());
+
+    return -1;
+  }
+}
+
+int32_t
+AutotunerEngine::RuntimeGetWorkingDirectory(FalconRuntimeContext *context,
+                                            FalconResultSlot *output) {
+
+  if ((context == nullptr) || (context->working_directory == nullptr) ||
+      (output == nullptr)) {
+    return -1;
+  }
+
+  try {
+    const auto *directory =
+        static_cast<const std::filesystem::path *>(context->working_directory);
+
+    typing::ffi::pack_value(directory->string(), output[0]);
+
+    return 0;
+
+  } catch (...) {
+    return -1;
+  }
+}
+
 std::string
 AutotunerEngine::compute_file_hash(const std::filesystem::path &path) {
   // Reuse the PackageCache sha256 if accessible, otherwise inline:
@@ -83,21 +181,30 @@ AutotunerEngine::compute_file_hash(const std::filesystem::path &path) {
 }
 
 AutotunerEngine::AutotunerEngine() {
+  working_directory_ = std::filesystem::current_path().string();
   function_registry_ = FunctionRegistry::create_default();
   type_registry_ = TypeRegistry::create_default();
-  interpreter_ =
-      std::make_shared<Interpreter>(function_registry_, type_registry_);
+  execution_context_ = std::make_shared<ExecutionContext>();
 
+  interpreter_ = std::make_shared<Interpreter>(
+      function_registry_, type_registry_, execution_context_);
+
+  runtime_context_ = FalconRuntimeContext();
   runtime_context_.types = type_registry_.get();
   runtime_context_.routines = function_registry_.get();
+  runtime_context_.execution_context = execution_context_.get();
+  runtime_context_.working_directory = &working_directory_;
 
+  runtime_api_ = FalconRuntimeAPI();
   runtime_api_.context = &runtime_context_;
-
   runtime_api_.equals = &RuntimeEquals;
   runtime_api_.not_equals = &RuntimeNotEquals;
   runtime_api_.less_than = &RuntimeLessThan;
   runtime_api_.greater_than = &RuntimeGreaterThan;
   runtime_api_.deep_copy = &RuntimeDeepCopy;
+  runtime_api_.get_working_directory = &RuntimeGetWorkingDirectory;
+  runtime_api_.get_script_directory = &RuntimeGetScriptDirectory;
+  runtime_api_.set_working_directory = &RuntimeSetWorkingDirectory;
 }
 
 // ---------------------------------------------------------------------------
@@ -107,8 +214,9 @@ AutotunerEngine::AutotunerEngine() {
 // ---------------------------------------------------------------------------
 static std::string strip_module(const std::string &qualified) {
   auto pos = qualified.find("::");
-  if (pos == std::string::npos)
+  if (pos == std::string::npos) {
     return qualified;
+  }
   return qualified.substr(pos + 2);
 }
 
@@ -163,6 +271,23 @@ bool AutotunerEngine::load_fal_file(const std::string &fal_file_path) {
       log::error("Failed to parse: " + fal_file_path);
       return false;
     }
+    const std::string source_file = abs_path.string();
+
+    for (auto &autotuner : program->autotuners) {
+      autotuner.source_file = source_file;
+    }
+
+    for (auto &routine : program->routines) {
+      routine.source_file = source_file;
+    }
+
+    for (auto &struct_decl : program->structs) {
+      struct_decl.source_file = source_file;
+
+      for (auto &routine : struct_decl.routines) {
+        routine.source_file = source_file;
+      }
+    }
 
     log::info("Loaded .fal file: " + fal_file_path);
     log::info(fmt::format("Found {} autotuner(s), {} routine(s)",
@@ -188,7 +313,7 @@ bool AutotunerEngine::load_fal_file(const std::string &fal_file_path) {
         std::filesystem::exists(manifest_path.value())) {
       manifest = pm::PackageManifest::load(manifest_path.value());
     }
-    if (manifest_path.has_value() && (std::size(manifest.ffi) != 0U)) {
+    if (manifest_path.has_value() && (!manifest.ffi.empty())) {
       for (const auto &ffi : program->ff_imports) {
         for (const auto &[key, _] : manifest.ffi) {
           std::filesystem::path object = fal_file.parent_path() / (key);
@@ -259,26 +384,30 @@ std::vector<std::string>
 AutotunerEngine::extract_imports_from_file(const std::filesystem::path &path) {
   std::vector<std::string> imports;
   std::ifstream f(path);
-  if (!f.is_open())
+  if (!f.is_open()) {
     return imports;
+  }
 
   std::string line;
   bool in_import_block = false;
   while (std::getline(f, line)) {
     // Trim leading whitespace
     auto start = line.find_first_not_of(" \t\r");
-    if (start == std::string::npos)
+    if (start == std::string::npos) {
       continue;
+    }
     std::string trimmed = line.substr(start);
 
-    if (trimmed.rfind("import", 0) == 0) {
+    if (trimmed.starts_with("import")) {
       // Single-line: import "path";
       auto q1 = trimmed.find('"');
       auto q2 = trimmed.rfind('"');
-      if (q1 != std::string::npos && q2 != q1)
+      if (q1 != std::string::npos && q2 != q1) {
         imports.push_back(trimmed.substr(q1 + 1, q2 - q1 - 1));
-      if (trimmed.find('(') != std::string::npos)
+      }
+      if (trimmed.find('(') != std::string::npos) {
         in_import_block = true;
+      }
       continue;
     }
     if (in_import_block) {
@@ -288,13 +417,15 @@ AutotunerEngine::extract_imports_from_file(const std::filesystem::path &path) {
       }
       auto q1 = trimmed.find('"');
       auto q2 = trimmed.rfind('"');
-      if (q1 != std::string::npos && q2 != q1)
+      if (q1 != std::string::npos && q2 != q1) {
         imports.push_back(trimmed.substr(q1 + 1, q2 - q1 - 1));
+      }
       continue;
     }
     // Stop once we see a non-import keyword at the start
-    if (!trimmed.empty() && trimmed[0] != '/' && trimmed[0] != '#')
+    if (!trimmed.empty() && '/' != trimmed[0] && trimmed[0] != '#') {
       break;
+    }
   }
   return imports;
 }
@@ -351,6 +482,7 @@ bool AutotunerEngine::load_routine_library(const RoutineConfig &info) {
     log::info(list_oss.str());
     return false;
   }
+  const std::string source_file = decl_it->second.source_file;
 
   void *handle = dlopen(info.library_path.c_str(), RTLD_LAZY);
   if (handle == nullptr) {
@@ -380,22 +512,22 @@ bool AutotunerEngine::load_routine_library(const RoutineConfig &info) {
   // Wrap the C-ABI call in an ExternalFunction adapter that handles
   // ParameterMap ↔ FalconParamEntry[] and FunctionResult ↔ FalconResultSlot[]
   ExternalFunction ext_func =
-      [ffi_ptr](typing::ParameterMap &params) -> typing::FunctionResult {
-    // Pack inputs
+      [this, ffi_ptr,
+       source_file](typing::ParameterMap &params) -> typing::FunctionResult {
+    ExecutionScope scope(*execution_context_, source_file);
+
     auto packed = typing::ffi::engine::pack_params(params);
-    // Pre-allocate output slots (generous upper bound)
+
     constexpr int32_t MAX_OUTPUTS = 16;
+
     FalconResultSlot out_slots[MAX_OUTPUTS] = {};
     int32_t out_count = 0;
 
-    // Call through C ABI — no C++ types cross here
-    ffi_ptr(packed.entries.data(), (int32_t)packed.entries.size(), out_slots,
-            &out_count);
+    ffi_ptr(packed.entries.data(), static_cast<int32_t>(packed.entries.size()),
+            out_slots, &out_count);
 
-    // Unpack outputs
     return typing::ffi::engine::unpack_results(out_slots, out_count);
   };
-
   const auto &decl = decl_it->second;
   std::vector<atc::BuiltinSignature::ParamSpec> params;
   std::vector<atc::BuiltinSignature::ParamSpec> returns;
@@ -409,7 +541,12 @@ bool AutotunerEngine::load_routine_library(const RoutineConfig &info) {
   }
   atc::BuiltinSignature sig(decl.name, std::move(params), std::move(returns));
 
-  RoutineInfo routine_info{info.name, info.library_path, ext_func, sig};
+  RoutineInfo routine_info{
+      .name = info.name,
+      .library_path = info.library_path,
+      .function = ext_func,
+      .signature = sig,
+  };
   function_registry_->register_routine(routine_info);
 
   log::debug(fmt::format("Registered FFI routine: {}", info.name));
@@ -437,9 +574,9 @@ AutotunerEngine::run_autotuner(const std::string &autotuner_name,
 
   const auto &autotuner = it->second;
   std::ostringstream oss;
-  oss << "Running autotuner: " << autotuner_name;
-  log::info(oss.str());
+  log::info("Running autotuner: " + autotuner_name);
 
+  ExecutionScope scope(*execution_context_, autotuner.source_file);
   return interpreter_->run(autotuner, inputs);
 }
 
@@ -447,7 +584,7 @@ typing::FunctionResult
 AutotunerEngine::run_routine(const std::string &routine_name,
                              typing::ParameterMap &inputs) {
   auto *func = function_registry_->lookup(routine_name);
-  if (!func) {
+  if (func == nullptr) {
     throw std::runtime_error("Routine not found: " + routine_name);
   }
   return (*func)(inputs);
@@ -482,24 +619,26 @@ std::vector<std::string> AutotunerEngine::get_declared_routines() const {
 }
 
 bool AutotunerEngine::has_autotuner(const std::string &name) const {
-  if (loaded_autotuners_.count(name) > 0)
+  if (loaded_autotuners_.contains(name)) {
     return true;
-  for (const auto &pair : loaded_autotuners_) {
-    if (strip_module(pair.first) == name)
-      return true;
   }
-  return false;
+
+  return std::ranges::any_of(loaded_autotuners_, [&name](const auto &pair) {
+    return strip_module(pair.first) == name;
+  });
 }
 
 const atc::AutotunerDecl *
 AutotunerEngine::get_autotuner(const std::string &name) const {
   auto iter = loaded_autotuners_.find(name);
-  if (iter != loaded_autotuners_.end())
+  if (iter != loaded_autotuners_.end()) {
     return &iter->second;
+  }
 
   for (const auto &pair : loaded_autotuners_) {
-    if (strip_module(pair.first) == name)
+    if (strip_module(pair.first) == name) {
       return &pair.second;
+    }
   }
   return nullptr;
 }
@@ -515,12 +654,17 @@ void AutotunerEngine::register_autotuner_as_function(
   auto func = [this,
                qname](typing::ParameterMap &inputs) -> typing::FunctionResult {
     auto iter = loaded_autotuners_.find(qname);
+
     if (iter == loaded_autotuners_.end()) {
       throw std::runtime_error("Autotuner not found for execution: " + qname);
     }
-    return interpreter_->run(iter->second, inputs);
-  };
 
+    const auto &autotuner = iter->second;
+
+    ExecutionScope scope(*execution_context_, autotuner.source_file);
+
+    return interpreter_->run(autotuner, inputs);
+  };
   std::vector<atc::BuiltinSignature::ParamSpec> params;
   std::vector<atc::BuiltinSignature::ParamSpec> returns;
   params.reserve(autotuner.input_params.size());
@@ -573,6 +717,7 @@ void AutotunerEngine::register_inline_routine(const atc::RoutineDecl &routine) {
                                routine_name);
     }
     const atc::RoutineDecl &decl = decl_it->second;
+    ExecutionScope scope(*execution_context_, decl.source_file);
 
     // Build the execution environment: bind all input params by name.
     typing::ParameterMap env;
@@ -592,7 +737,7 @@ void AutotunerEngine::register_inline_routine(const atc::RoutineDecl &routine) {
     for (const auto &out : decl.output_params) {
       switch (out->type.base_type) {
       case atc::ParamType::Int:
-        env[out->name] = int64_t(0);
+        env[out->name] = static_cast<int64_t>(0);
         break;
       case atc::ParamType::Float:
         env[out->name] = 0.0;
@@ -610,7 +755,8 @@ void AutotunerEngine::register_inline_routine(const atc::RoutineDecl &routine) {
     }
 
     // Execute the routine body.
-    StmtExecutor executor(env, function_registry_, type_registry_);
+    StmtExecutor executor(env, function_registry_, type_registry_,
+                          execution_context_);
     executor.execute_block(decl.body);
 
     // Collect outputs in declaration order.
@@ -727,7 +873,7 @@ bool AutotunerEngine::process_ff_import(
 
       // Always ensure the .so is listed in ffi
       auto manifest = pm::PackageManifest::load(manifest_path);
-      if (manifest.ffi.find(so_name) == manifest.ffi.end()) {
+      if (!manifest.ffi.contains(so_name)) {
         manifest.ffi[so_name] = ""; // or initial hash if you want
         manifest.save(manifest_path);
         log::info("Added missing FFI entry to falcon.yml: " + so_name);
@@ -766,6 +912,7 @@ bool AutotunerEngine::process_ff_import(
   // All wrapper functions now use the new C-ABI: FalconFFIFunc
   for (const auto &s : program.structs) {
     for (const auto &routine : s.routines) {
+      const std::string source_file = routine.source_file;
       if (!routine.body.empty()) {
         continue;
       }
@@ -773,7 +920,7 @@ bool AutotunerEngine::process_ff_import(
       std::string sym_name = "STRUCT" + s.name + routine.name;
       dlerror();
       void *sym = dlsym(dl_handle, sym_name.c_str());
-      if (!sym) {
+      if (sym == nullptr) {
         continue;
       }
 
@@ -783,15 +930,23 @@ bool AutotunerEngine::process_ff_import(
       // The params ParameterMap already contains "this" and all input args
       // (assembled by exec_struct_routine in ExprEvaluator.cpp).
       typing::TypeMethod method =
-          [ffi_ptr](
-              const typing::RuntimeValue & /*receiver*/,
+          [this, ffi_ptr, source_file](
+              const typing::RuntimeValue &receiver,
               const typing::ParameterMap &params) -> typing::FunctionResult {
+        ExecutionScope scope(*execution_context_, source_file);
+
+        (void)receiver;
         auto packed = typing::ffi::engine::pack_params(params);
+
         constexpr int32_t MAX_OUTPUTS = 16;
+
         FalconResultSlot out_slots[MAX_OUTPUTS] = {};
         int32_t out_count = 0;
-        ffi_ptr(packed.entries.data(), (int32_t)packed.entries.size(),
-                out_slots, &out_count);
+
+        ffi_ptr(packed.entries.data(),
+                static_cast<int32_t>(packed.entries.size()), out_slots,
+                &out_count);
+
         return typing::ffi::engine::unpack_results(out_slots, out_count);
       };
 
@@ -804,6 +959,8 @@ bool AutotunerEngine::process_ff_import(
 
   // ── 6. Register top-level routines (non-struct FFI functions) ──────────
   for (const auto &routine : program.routines) {
+
+    const std::string source_file = routine.source_file;
     if (!routine.body.empty()) {
       continue;
     }
@@ -811,7 +968,7 @@ bool AutotunerEngine::process_ff_import(
     std::string sym_name = routine.name;
     dlerror();
     void *sym = dlsym(dl_handle, sym_name.c_str());
-    if (!sym) {
+    if (sym == nullptr) {
       log::warn("FFI routine symbol not found: " + sym_name);
       continue;
     }
@@ -819,16 +976,23 @@ bool AutotunerEngine::process_ff_import(
     auto ffi_ptr = reinterpret_cast<FalconFFIFunc>(sym);
 
     ExternalFunction ext_func =
-        [ffi_ptr](typing::ParameterMap &params) -> typing::FunctionResult {
+        [this, ffi_ptr,
+         source_file](typing::ParameterMap &params) -> typing::FunctionResult {
+      ExecutionScope scope(*execution_context_, source_file);
+
       auto packed = typing::ffi::engine::pack_params(params);
+
       constexpr int32_t MAX_OUTPUTS = 16;
+
       FalconResultSlot out_slots[MAX_OUTPUTS] = {};
       int32_t out_count = 0;
-      ffi_ptr(packed.entries.data(), (int32_t)packed.entries.size(), out_slots,
+
+      ffi_ptr(packed.entries.data(),
+              static_cast<int32_t>(packed.entries.size()), out_slots,
               &out_count);
+
       return typing::ffi::engine::unpack_results(out_slots, out_count);
     };
-
     std::vector<atc::BuiltinSignature::ParamSpec> params, returns;
     for (const auto &p : routine.input_params)
       params.emplace_back(p->name, p->type, true);

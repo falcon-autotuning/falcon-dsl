@@ -7,16 +7,22 @@ namespace {
 // const int INSTRUMENT_SERVER_LATENCY = 1000;
 }
 namespace falcon::dsl {
-// using falcon_core::communications::Time;
-Interpreter::Interpreter(std::shared_ptr<FunctionRegistry> functions,
-                         std::shared_ptr<TypeRegistry> types)
-    : functions_(std::move(functions)), types_(std::move(types)) {
 
+ExprEvaluator Interpreter::make_evaluator() {
+  return {variables_, functions_, types_, execution_context_};
+}
+StmtExecutor Interpreter::make_stmt_executor() {
+  return {variables_, functions_, types_, execution_context_};
+}
+Interpreter::Interpreter(std::shared_ptr<FunctionRegistry> functions,
+                         std::shared_ptr<TypeRegistry> types,
+                         std::shared_ptr<ExecutionContext> execution_context)
+    : functions_(std::move(functions)), types_(std::move(types)),
+      execution_context_(std::move(execution_context)) {
+  if (!execution_context_) {
+    throw std::invalid_argument("Interpreter requires an ExecutionContext");
+  }
   log::debug("Interpreter booting up");
-  // auto resp = comms_.subscribe_config_response(INSTRUMENT_SERVER_LATENCY,
-  //                                              (int)Time().time());
-  // config_ = falcon_core::physics::config::core::Config::from_json_string<
-  //     falcon_core::physics::config::core::Config>(resp.response);
 }
 
 typing::FunctionResult Interpreter::run(const atc::AutotunerDecl &autotuner,
@@ -37,12 +43,12 @@ typing::FunctionResult Interpreter::run(const atc::AutotunerDecl &autotuner,
     // Step 3: Initialize output parameters (to defaults or unset)
     // Only initialize if not already set by autotuner_variables above.
     for (const auto &output_param : autotuner.output_params) {
-      if (variables_.count(output_param->name)) {
+      if (variables_.contains(output_param->name)) {
         // Already initialized by autotuner_variables — keep that value.
         continue;
       }
       if (output_param->default_value.has_value()) {
-        ExprEvaluator eval(variables_, functions_, types_);
+        auto eval = make_evaluator();
         variables_[output_param->name] =
             eval.evaluate(*output_param->default_value.value());
       } else {
@@ -58,7 +64,7 @@ typing::FunctionResult Interpreter::run(const atc::AutotunerDecl &autotuner,
 
     // Evaluate entry parameters if provided
     if (!autotuner.entry_parameters.empty()) {
-      ExprEvaluator eval(variables_, functions_, types_);
+      auto eval = make_evaluator();
       for (const auto &param_expr : autotuner.entry_parameters) {
         state_params.push_back(eval.evaluate(*param_expr));
       }
@@ -104,7 +110,7 @@ typing::FunctionResult Interpreter::run(const atc::AutotunerDecl &autotuner,
 }
 
 void Interpreter::initialize_variables(const atc::AutotunerDecl &autotuner) {
-  StmtExecutor executor(variables_, functions_, types_);
+  auto executor = make_stmt_executor();
 
   for (const auto &var_decl : autotuner.autotuner_variables) {
     executor.execute(*var_decl);
@@ -121,7 +127,7 @@ void Interpreter::set_input_parameters(const atc::AutotunerDecl &autotuner,
       variables_[input_param->name] = it->second;
     } else if (input_param->default_value.has_value()) {
       // Use default value
-      ExprEvaluator eval(variables_, functions_, types_);
+      auto eval = make_evaluator();
       variables_[input_param->name] =
           eval.evaluate(*input_param->default_value.value());
     } else {
@@ -158,11 +164,11 @@ Interpreter::execute_state(const atc::StateDecl &state,
     }
 
     for (size_t i = 0; i < param_count; ++i) {
-      const auto &param_decl = state.input_parameters[i];
+      const auto &param_decl = state.input_parameters.at(i);
       if (i < input_count) {
-        variables_[param_decl->name] = input_params[i];
+        variables_[param_decl->name] = input_params.at(i);
       } else if (param_decl->default_value.has_value()) {
-        ExprEvaluator eval(variables_, functions_, types_);
+        auto eval = make_evaluator();
         variables_[param_decl->name] =
             eval.evaluate(*param_decl->default_value.value());
       } else {
@@ -174,17 +180,13 @@ Interpreter::execute_state(const atc::StateDecl &state,
   }
 
   // Execute state body
-  StmtExecutor executor(variables_, functions_, types_);
+  auto executor = make_stmt_executor();
   auto flow = executor.execute_block(state.body);
 
   // Clean up state-local variables
-  for (auto it = variables_.begin(); it != variables_.end();) {
-    if (std::find(globals.begin(), globals.end(), it->first) == globals.end()) {
-      it = variables_.erase(it);
-    } else {
-      ++it;
-    }
-  }
+  std::erase_if(variables_, [&](const auto &pair) {
+    return std::ranges::find(globals, pair.first) == globals.end();
+  });
 
   return flow;
 }

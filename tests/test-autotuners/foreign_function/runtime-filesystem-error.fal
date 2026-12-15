@@ -1,0 +1,31 @@
+ffimport "FilesystemW.cpp"
+    ("-I../../../vcpkg_installed/x64-linux-dynamic/include/")
+    ("-L../../../vcpkg_installed/x64-linux-dynamic/lib")
+
+routine GetWorkingDirectory() -> (string directory)
+
+routine TrySetWorkingDirectory(string path) -> (bool rejected)
+
+autotuner RuntimeFilesystemErrorTest(string path)
+    -> (bool rejected, string before, string after) {
+
+    rejected = false;
+    before = "";
+    after = "";
+
+    start -> run;
+
+    state run {
+        before = GetWorkingDirectory();
+
+        rejected = TrySetWorkingDirectory(path);
+
+        after = GetWorkingDirectory();
+
+        -> done;
+    }
+
+    state done {
+        terminal;
+    }
+}

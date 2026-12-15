@@ -1,0 +1,23 @@
+import (
+    "nested/nested-routines.fal"
+)
+
+ffimport "../FilesystemW.cpp"
+    ("-I../../../../vcpkg_installed/x64-linux-dynamic/include/")
+    ("-L../../../../vcpkg_installed/x64-linux-dynamic/lib")
+
+routine GetImportedScriptDirectory() -> (string directory)
+
+routine ImportedDirectory()
+    -> (
+        string before,
+        string nested,
+        string after
+    ) {
+
+    before = GetImportedScriptDirectory();
+
+    nested = NestedDirectory();
+
+    after = GetImportedScriptDirectory();
+}

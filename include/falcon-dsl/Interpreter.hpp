@@ -1,6 +1,7 @@
 #pragma once
 
 #include "falcon-atc/AST.hpp"
+#include "falcon-dsl/ExecutionScope.hpp"
 #include "falcon-dsl/FunctionRegistry.hpp"
 #include "falcon-dsl/StmtExecutor.hpp"
 #include "falcon-dsl/TypeRegistry.hpp"
@@ -23,7 +24,8 @@ public:
    * - Set up database read/write functions
    */
   Interpreter(std::shared_ptr<FunctionRegistry> functions,
-              std::shared_ptr<TypeRegistry> types);
+              std::shared_ptr<TypeRegistry> types,
+              std::shared_ptr<ExecutionContext> execution_context);
 
   /**
    * @brief Run an autotuner with given input parameters.
@@ -39,13 +41,15 @@ public:
   }
 
 private:
+  [[nodiscard]] ExprEvaluator make_evaluator();
+  [[nodiscard]] StmtExecutor make_stmt_executor();
   void initialize_variables(const atc::AutotunerDecl &autotuner);
   void set_input_parameters(const atc::AutotunerDecl &autotuner,
                             typing::ParameterMap &inputs);
   ControlFlow execute_state(const atc::StateDecl &state,
                             std::vector<typing::RuntimeValue> &input_param);
-  const atc::StateDecl *find_state(const atc::AutotunerDecl &autotuner,
-                                   const std::string &name);
+  static const atc::StateDecl *find_state(const atc::AutotunerDecl &autotuner,
+                                          const std::string &name);
   typing::FunctionResult extract_outputs(const atc::AutotunerDecl &autotuner);
 
   // Initialize NATS and fetch config
@@ -55,7 +59,8 @@ private:
   void setup_database_functions();
 
   std::shared_ptr<FunctionRegistry> functions_;
-  std::shared_ptr<TypeRegistry> types_; // Added TypeRegistry
+  std::shared_ptr<TypeRegistry> types_;
+  std::shared_ptr<ExecutionContext> execution_context_;
   typing::ParameterMap variables_;
 };
 

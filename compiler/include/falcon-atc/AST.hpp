@@ -1184,6 +1184,9 @@ struct AutotunerDecl {
   std::string name;
   std::string module_name; // Set after parsing
 
+  // Absolute path of the .fal file defining this routine.
+  std::string source_file;
+
   // Interface
   std::vector<std::unique_ptr<ParamDecl>>
       input_params; // Read-only in autotuner
@@ -1244,6 +1247,10 @@ struct AutotunerDecl {
 struct RoutineDecl {
   std::string name;
   std::string module_name; // Set after parsing
+
+  // Absolute path of the .fal file defining this routine.
+  std::string source_file;
+
   std::vector<std::unique_ptr<ParamDecl>> input_params;
   std::vector<std::unique_ptr<ParamDecl>> output_params;
   std::vector<std::unique_ptr<Stmt>> body;
@@ -1313,6 +1320,9 @@ struct RoutineDecl {
 struct StructDecl {
   std::string name;        // The type name, e.g. "Box"
   std::string module_name; // Set after parsing
+
+  // Absolute path of the .fal file defining this struct.
+  std::string source_file;
 
   // Empty for non-generic structs (fully backward compatible).
   std::vector<std::string> generic_params;

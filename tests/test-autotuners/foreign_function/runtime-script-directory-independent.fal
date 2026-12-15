@@ -1,0 +1,39 @@
+ffimport "FilesystemW.cpp"
+    ("-I../../../vcpkg_installed/x64-linux-dynamic/include/")
+    ("-L../../../vcpkg_installed/x64-linux-dynamic/lib")
+
+routine GetWorkingDirectory() -> (string directory)
+
+routine SetWorkingDirectory(string path) -> ()
+
+routine GetScriptDirectory() -> (string directory)
+
+autotuner RuntimeScriptDirectoryIndependentTest(string path)
+    -> (
+        string script_before,
+        string script_after,
+        string working_after
+    ) {
+
+    script_before = "";
+    script_after = "";
+    working_after = "";
+
+    start -> run;
+
+    state run {
+        script_before = GetScriptDirectory();
+
+        SetWorkingDirectory(path);
+
+        script_after = GetScriptDirectory();
+
+        working_after = GetWorkingDirectory();
+
+        -> done;
+    }
+
+    state done {
+        terminal;
+    }
+}

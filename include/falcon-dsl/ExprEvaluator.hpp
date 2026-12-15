@@ -1,6 +1,7 @@
 #pragma once
 
 #include "falcon-atc/AST.hpp"
+#include "falcon-dsl/ExecutionScope.hpp"
 #include "falcon-dsl/FunctionRegistry.hpp"
 #include "falcon-dsl/TypeRegistry.hpp"
 #include <falcon-typing/PrimitiveTypes.hpp>
@@ -18,13 +19,15 @@ public:
    */
   ExprEvaluator(typing::ParameterMap &variables,
                 std::shared_ptr<FunctionRegistry> functions,
-                std::shared_ptr<TypeRegistry> types);
+                std::shared_ptr<TypeRegistry> types,
+                std::shared_ptr<ExecutionContext> execution_context);
 
   typing::RuntimeValue evaluate(const atc::Expr &expr);
   std::vector<typing::RuntimeValue>
   evaluate_list(const std::vector<std::unique_ptr<atc::Expr>> &exprs);
 
 private:
+  ExprEvaluator make_sub_evaluator(typing::ParameterMap &variables);
   static typing::RuntimeValue eval_literal(const atc::LiteralExpr &expr);
   static typing::RuntimeValue eval_nil_literal(const atc::NilLiteralExpr &expr);
   typing::RuntimeValue eval_variable(const atc::VarExpr &expr);
@@ -57,6 +60,7 @@ private:
                       const std::vector<typing::RuntimeValue> &call_args);
 
   typing::ParameterMap &variables_;
+  std::shared_ptr<ExecutionContext> execution_context_;
   std::shared_ptr<FunctionRegistry> functions_;
   std::shared_ptr<TypeRegistry> types_;
 };

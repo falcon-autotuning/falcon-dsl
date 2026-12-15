@@ -1,0 +1,43 @@
+import (
+    "filesystem/imported-routines.fal"
+)
+
+ffimport "FilesystemW.cpp"
+    ("-I../../../vcpkg_installed/x64-linux-dynamic/include/")
+    ("-L../../../vcpkg_installed/x64-linux-dynamic/lib")
+
+routine GetMainScriptDirectory() -> (string directory)
+
+autotuner RuntimeNestedScriptDirectoryTest()
+    -> (
+        string main_before,
+        string imported_before,
+        string nested,
+        string imported_after,
+        string main_after
+    ) {
+
+    main_before = "";
+    imported_before = "";
+    nested = "";
+    imported_after = "";
+    main_after = "";
+
+    start -> run;
+
+    state run {
+
+        main_before = GetMainScriptDirectory();
+
+        imported_before, nested, imported_after =
+            ImportedDirectory();
+
+        main_after = GetMainScriptDirectory();
+
+        -> done;
+    }
+
+    state done {
+        terminal;
+    }
+}
