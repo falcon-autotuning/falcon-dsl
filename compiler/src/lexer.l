@@ -1,50 +1,125 @@
 %{
 #include "parser.tab.hpp"
 
-static std::string unescape_string(
-    const std::string& s)
+static std::string unescape_string(const std::string& s)
 {
     std::string result;
+    result.reserve(s.size());
 
     for (size_t i = 0; i < s.size(); ++i) {
 
-        if (
-            s[i] == '\\' &&
-            i + 1 < s.size()
-        ) {
+        if (s[i] != '\\' || i + 1 >= s.size()) {
+            result.push_back(s[i]);
+            continue;
+        }
 
-            ++i;
+        ++i;
 
-            switch (s[i]) {
+        switch (s[i]) {
 
-            case '"':
-                result.push_back('"');
-                break;
+        case '"':
+            result.push_back('"');
+            break;
 
-            case '\\':
-                result.push_back('\\');
-                break;
+        case '\\':
+            result.push_back('\\');
+            break;
 
-            case 'n':
-                result.push_back('\n');
-                break;
+        case 'n':
+            result.push_back('\n');
+            break;
 
-            case 't':
-                result.push_back('\t');
-                break;
+        case 't':
+            result.push_back('\t');
+            break;
 
-            case 'r':
-                result.push_back('\r');
-                break;
+        case 'r':
+            result.push_back('\r');
+            break;
 
-            default:
-                result.push_back(s[i]);
-                break;
+        case 'a':
+            result.push_back('\a');
+            break;
+
+        case 'b':
+            result.push_back('\b');
+            break;
+
+        case 'f':
+            result.push_back('\f');
+            break;
+
+        case 'v':
+            result.push_back('\v');
+            break;
+
+        case 'x': {
+            // Hexadecimal escape: \x1B
+            unsigned int value = 0;
+            int digits = 0;
+
+            while (i + 1 < s.size() && digits < 2) {
+                char c = s[i + 1];
+                int digit = -1;
+
+                if (c >= '0' && c <= '9')
+                    digit = c - '0';
+                else if (c >= 'a' && c <= 'f')
+                    digit = c - 'a' + 10;
+                else if (c >= 'A' && c <= 'F')
+                    digit = c - 'A' + 10;
+
+                if (digit < 0)
+                    break;
+
+                value = value * 16 + digit;
+                ++i;
+                ++digits;
             }
 
-        } else {
+            if (digits == 0) {
+                result.push_back('\\');
+                result.push_back('x');
+            } else {
+                result.push_back(static_cast<char>(value));
+            }
 
-            result.push_back(s[i]);
+            break;
+        }
+
+        default: {
+            // Octal escape: \033
+            if (s[i] >= '0' && s[i] <= '7') {
+
+                unsigned int value = s[i] - '0';
+                int digits = 1;
+
+                while (i + 1 < s.size() &&
+                       digits < 3 &&
+                       s[i + 1] >= '0' &&
+                       s[i + 1] <= '7') {
+
+                    value = value * 8 + (s[++i] - '0');
+                    ++digits;
+                }
+
+                if (value > 255) {
+                    throw std::runtime_error(
+                        "Octal escape sequence exceeds byte range"
+                    );
+                }
+
+                result.push_back(static_cast<char>(value));
+
+            } else {
+                // Preserve unknown escapes rather than silently
+                // discarding their backslash.
+                result.push_back('\\');
+                result.push_back(s[i]);
+            }
+
+            break;
+        }
 
         }
     }
