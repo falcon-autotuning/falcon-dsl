@@ -270,3 +270,73 @@ TEST_F(RoutineTest, MultipleReturnOrdering) {
   // second -> b (20)
   EXPECT_EQ(std::get<int64_t>(outputs[0]), static_cast<int64_t>(1020));
 }
+
+TEST_F(RoutineTest, NestedLoopInsideIf) {
+  for (const auto &[n, expected] : std::vector<std::pair<int64_t, int64_t>>{
+           {3, 9},
+           {5, 25},
+           {0, 0},
+       }) {
+    ParameterMap params;
+    params.emplace("n", n);
+
+    SingleCompileEnvironment cenv{
+        std::filesystem::path("test-autotuners/routines/nested-loop-if.fal"),
+        "NestedLoopIfTest", params, true};
+
+    auto [success, outputs] = compile_and_run(cenv);
+
+    ASSERT_TRUE(success) << "Failed for n=" << n;
+    ASSERT_EQ(outputs.size(), 1u);
+
+    EXPECT_EQ(std::get<int64_t>(outputs[0]), expected)
+        << "Incorrect result for n=" << n;
+  }
+}
+
+TEST_F(RoutineTest, NestedLoopInsideElse) {
+  for (const auto &[n, expected] : std::vector<std::pair<int64_t, int64_t>>{
+           {3, 9},
+           {5, 25},
+           {0, 100},
+       }) {
+    ParameterMap params;
+    params.emplace("n", n);
+
+    SingleCompileEnvironment cenv{
+        std::filesystem::path("test-autotuners/routines/nested-loop-else.fal"),
+        "NestedLoopElseTest", params, true};
+
+    auto [success, outputs] = compile_and_run(cenv);
+
+    ASSERT_TRUE(success) << "Failed for n=" << n;
+    ASSERT_EQ(outputs.size(), 1u);
+
+    EXPECT_EQ(std::get<int64_t>(outputs[0]), expected)
+        << "Incorrect result for n=" << n;
+  }
+}
+
+TEST_F(RoutineTest, NestedLoopInsideElif) {
+  for (const auto &[n, expected] : std::vector<std::pair<int64_t, int64_t>>{
+           {3, 9},
+           {5, 25},
+           {0, 100},
+           {-1, 200},
+       }) {
+    ParameterMap params;
+    params.emplace("n", n);
+
+    SingleCompileEnvironment cenv{
+        std::filesystem::path("test-autotuners/routines/nested-loop-elif.fal"),
+        "NestedLoopElifTest", params, true};
+
+    auto [success, outputs] = compile_and_run(cenv);
+
+    ASSERT_TRUE(success) << "Failed for n=" << n;
+    ASSERT_EQ(outputs.size(), 1u);
+
+    EXPECT_EQ(std::get<int64_t>(outputs[0]), expected)
+        << "Incorrect result for n=" << n;
+  }
+}

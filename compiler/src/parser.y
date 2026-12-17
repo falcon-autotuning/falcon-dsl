@@ -231,7 +231,7 @@
 %type <std::vector<std::unique_ptr<Expr>>> entry_params
 %type <std::vector<StateDecl>> state_list
 %type <std::unique_ptr<StateDecl>> state_decl
-%type <std::vector<std::unique_ptr<Stmt>>> stmt_list elif_chain
+%type <std::vector<std::unique_ptr<Stmt>>> stmt_list elif_chain routine_elif_chain
 %type <std::unique_ptr<Stmt>> stmt struct_routine_stmt for_stmt
 %type <std::string> loop_var
 %type <std::pair<
@@ -542,7 +542,7 @@ struct_routine_stmt[result]
       {
         pop_scope();
       }
-      elif_chain[else_b]
+      routine_elif_chain[else_b]
       {
         $result = std::make_unique<IfStmt>(
             std::move($cond),
@@ -1023,6 +1023,45 @@ elif_chain[result]
             std::move($cond),
             std::move($then_b),
             std::move($rest)));
+      }
+    ;
+
+routine_elif_chain[result]
+    : %empty
+      {
+        $result = std::vector<std::unique_ptr<Stmt>>();
+      }
+
+    | ELSE LBRACE
+      {
+        push_scope(ScopeKind::Conditional);
+      }
+      routine_body_stmts[else_b]
+      {
+        pop_scope();
+      }
+      RBRACE
+      {
+        $result = std::move($else_b);
+      }
+
+    | ELIF LPAREN expr[cond] RPAREN LBRACE
+      {
+        push_scope(ScopeKind::Conditional);
+      }
+      routine_body_stmts[then_b]
+      {
+        pop_scope();
+      }
+      RBRACE routine_elif_chain[rest]
+      {
+        $result = std::vector<std::unique_ptr<Stmt>>();
+
+        $result.push_back(
+            std::make_unique<IfStmt>(
+                std::move($cond),
+                std::move($then_b),
+                std::move($rest)));
       }
     ;
 

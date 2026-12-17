@@ -1,0 +1,23 @@
+routine NestedLoopElse(int n) -> (int sum) {
+    sum = 0;
+
+    if (n == 0) {
+        sum = 100;
+    } else {
+        for i in n {
+            for j in n {
+                sum = sum + 1;
+            }
+        }
+    }
+}
+
+autotuner NestedLoopElseTest(int n) -> (int out) {
+    out = 0;
+    start -> run;
+
+    state run {
+        out = NestedLoopElse(n);
+        terminal;
+    }
+}
